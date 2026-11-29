@@ -1,0 +1,6 @@
+resources:
+  dashboards:
+    geomag_dashboard:
+      display_name: "Geomagnetic activity: Hp30 forecast"
+      warehouse_id: ${var.warehouse_id}
+      file_path: ../src/geomagnetic_activity_hp30_forecast.lvdash.json

@@ -1,0 +1,1308 @@
+{
+  "datasets": [
+    {
+      "catalog": "<catalog>",
+      "displayName": "now_hp30",
+      "name": "be47752a",
+      "queryLines": [
+        "SELECT\r\n",
+        "  interval_start,\r\n",
+        "  interval_end,\r\n",
+        "  round(hp30, 2)                                              AS hp30,\r\n",
+        "  storm_level,\r\n",
+        "  level,\r\n",
+        "  date_format(interval_start, 'HH:mm') || '-' || date_format(interval_end, 'HH:mm') || ' UTC'\r\n",
+        "                                                              AS interval_label,\r\n",
+        "  timestampdiff(MINUTE, interval_end, current_timestamp())    AS minutes_since_interval_end\r\n",
+        "FROM <catalog>.<schema>.gold_hp30\r\n",
+        "ORDER BY interval_start DESC\r\n",
+        "LIMIT 1;"
+      ],
+      "schema": "<schema>"
+    },
+    {
+      "displayName": "now_forecast",
+      "name": "c292c827",
+      "queryLines": [
+        "SELECT\r\n",
+        "  issued_at,\r\n",
+        "  target_start,\r\n",
+        "  target_end,\r\n",
+        "  round(pred_gbm, 1)                                          AS forecast_hp30,\r\n",
+        "  round(pred_persistence, 1)                                  AS no_change_hp30,\r\n",
+        "  CASE WHEN pred_gbm >= 9 THEN 'G5 extreme storm'\r\n",
+        "       WHEN pred_gbm >= 8 THEN 'G4 severe storm'\r\n",
+        "       WHEN pred_gbm >= 7 THEN 'G3 strong storm'\r\n",
+        "       WHEN pred_gbm >= 6 THEN 'G2 moderate storm'\r\n",
+        "       WHEN pred_gbm >= 5 THEN 'G1 minor storm'\r\n",
+        "       WHEN pred_gbm >= 4 THEN 'Active'\r\n",
+        "       ELSE 'Quiet' END                                       AS forecast_level,\r\n",
+        "  date_format(target_start, 'HH:mm') || '-' || date_format(target_end, 'HH:mm') || ' UTC'\r\n",
+        "                                                              AS target_label,\r\n",
+        "  timestampdiff(MINUTE, issued_at, current_timestamp())       AS minutes_since_issued,\r\n",
+        "  target_start > current_timestamp()                          AS is_current,\r\n",
+        "  coalesce(reason LIKE 'partial%', false)                     AS partial_data,\r\n",
+        "  CASE WHEN reason LIKE 'partial%'\r\n",
+        "       THEN 'Made during a solar wind data gap' ELSE '' END   AS data_note\r\n",
+        "FROM <catalog>.<schema>.gold_forecast_verification\r\n",
+        "WHERE usable\r\n",
+        "ORDER BY issued_at DESC\r\n",
+        "LIMIT 1;"
+      ]
+    },
+    {
+      "displayName": "now_l1",
+      "name": "db790925",
+      "queryLines": [
+        "WITH recent AS (\r\n",
+        "  SELECT minute, l1_source, bz_gsm, speed\r\n",
+        "  FROM <catalog>.<schema>.gold_minute\r\n",
+        "  WHERE minute >= current_timestamp() - INTERVAL 1 DAY\r\n",
+        "),\r\n",
+        "newest AS (\r\n",
+        "  SELECT\r\n",
+        "    max(minute) FILTER (WHERE bz_gsm IS NOT NULL) AS newest_mag,\r\n",
+        "    max(minute) FILTER (WHERE speed  IS NOT NULL) AS newest_plasma,\r\n",
+        "    max_by(l1_source, minute) FILTER (WHERE bz_gsm IS NOT NULL) AS l1_source\r\n",
+        "  FROM recent\r\n",
+        "),\r\n",
+        "speed10 AS (\r\n",
+        "  SELECT avg(r.speed) AS speed_kms\r\n",
+        "  FROM recent r CROSS JOIN newest n\r\n",
+        "  WHERE r.speed IS NOT NULL\r\n",
+        "    AND r.minute > n.newest_plasma - INTERVAL 10 MINUTES\r\n",
+        ")\r\n",
+        "SELECT\r\n",
+        "  n.l1_source,\r\n",
+        "  n.newest_mag,\r\n",
+        "  n.newest_plasma,\r\n",
+        "  timestampdiff(MINUTE, n.newest_mag,    current_timestamp())  AS mag_age_min,\r\n",
+        "  timestampdiff(MINUTE, n.newest_plasma, current_timestamp())  AS plasma_age_min,\r\n",
+        "  round(s.speed_kms)                                           AS speed_kms,\r\n",
+        "  round(try_divide(1.5e6, s.speed_kms) / 60)                   AS travel_min\r\n",
+        "FROM newest n CROSS JOIN speed10 s;"
+      ]
+    },
+    {
+      "displayName": "l1_24h",
+      "name": "e8bbbfe1",
+      "queryLines": [
+        "SELECT\r\n",
+        "  window(minute, '5 minutes').start                           AS time,\r\n",
+        "  round(avg(speed), 0)                                        AS speed_kms,\r\n",
+        "  round(avg(density), 2)                                      AS density_cm3,\r\n",
+        "  round(avg(bz_gsm), 2)                                       AS bz_nt,\r\n",
+        "  round(least(avg(bz_gsm), 0), 2)                             AS bz_south,\r\n",
+        "  round(greatest(avg(bz_gsm), 0), 2)                          AS bz_north\r\n",
+        "FROM <catalog>.<schema>.gold_minute\r\n",
+        "WHERE minute >= current_timestamp() - INTERVAL 24 HOURS\r\n",
+        "  AND (bz_gsm IS NOT NULL OR speed IS NOT NULL)\r\n",
+        "GROUP BY 1\r\n",
+        "ORDER BY 1;"
+      ]
+    },
+    {
+      "displayName": "forecast_vs_actual_3d",
+      "name": "d8ef28e8",
+      "queryLines": [
+        "WITH obs AS (\r\n",
+        "  SELECT interval_start AS t0, interval_end AS t1, hp30 AS value\r\n",
+        "  FROM <catalog>.<schema>.gold_hp30\r\n",
+        "  WHERE interval_start >= current_timestamp() - INTERVAL 3 DAYS\r\n",
+        "),\r\n",
+        "fc AS (\r\n",
+        "  SELECT target_start AS t0, target_end AS t1, pred_gbm, pred_persistence\r\n",
+        "  FROM <catalog>.<schema>.gold_forecast_verification\r\n",
+        "  WHERE usable\r\n",
+        "    AND target_start >= current_timestamp() - INTERVAL 3 DAYS\r\n",
+        "  QUALIFY row_number() OVER (PARTITION BY target_start ORDER BY issued_at) = 1\r\n",
+        "),\r\n",
+        "bf AS (\r\n",
+        "  SELECT b.target_start AS t0, b.target_end AS t1, b.pred_gbm\r\n",
+        "  FROM <catalog>.<schema>.gold_forecast_backfill b\r\n",
+        "  LEFT ANTI JOIN fc ON fc.t0 = b.target_start\r\n",
+        "  WHERE b.status = 'ok' AND b.pred_gbm IS NOT NULL\r\n",
+        "    AND b.target_start >= current_timestamp() - INTERVAL 3 DAYS\r\n",
+        "  QUALIFY row_number() OVER (PARTITION BY b.target_start ORDER BY b.issued_at) = 1\r\n",
+        "),\r\n",
+        "steps AS (\r\n",
+        "  SELECT t0, t1, 'Observed'                 AS series, value            FROM obs\r\n",
+        "  UNION ALL\r\n",
+        "  SELECT t0, t1, 'Forecast'                 AS series, pred_gbm         FROM fc\r\n",
+        "  UNION ALL\r\n",
+        "  SELECT t0, t1, 'No change (persistence)'  AS series, pred_persistence FROM fc\r\n",
+        "  UNION ALL\r\n",
+        "  SELECT t0, t1, 'Backfill (fetch offline)' AS series, pred_gbm         FROM bf\r\n",
+        ")\r\n",
+        "SELECT t0 AS time, series, round(value, 2) AS hp30 FROM steps\r\n",
+        "UNION ALL\r\n",
+        "SELECT t1 - INTERVAL 1 SECOND AS time, series, round(value, 2) AS hp30 FROM steps\r\n",
+        "ORDER BY time, series;"
+      ]
+    },
+    {
+      "displayName": "forecast_vs_actual_history",
+      "name": "e47c5650",
+      "queryLines": [
+        "WITH obs AS (\r\n",
+        "  SELECT interval_start AS t0, interval_end AS t1, hp30 AS value\r\n",
+        "  FROM <catalog>.<schema>.gold_hp30\r\n",
+        "  WHERE interval_start >= (SELECT min(target_start) FROM <catalog>.<schema>.gold_forecast_verification)\r\n",
+        "),\r\n",
+        "fc AS (\r\n",
+        "  SELECT target_start AS t0, target_end AS t1, pred_gbm, pred_persistence\r\n",
+        "  FROM <catalog>.<schema>.gold_forecast_verification\r\n",
+        "  WHERE usable\r\n",
+        "  QUALIFY row_number() OVER (PARTITION BY target_start ORDER BY issued_at) = 1\r\n",
+        "),\r\n",
+        "bf AS (\r\n",
+        "  SELECT b.target_start AS t0, b.target_end AS t1, b.pred_gbm\r\n",
+        "  FROM <catalog>.<schema>.gold_forecast_backfill b\r\n",
+        "  LEFT ANTI JOIN fc ON fc.t0 = b.target_start\r\n",
+        "  WHERE b.status = 'ok' AND b.pred_gbm IS NOT NULL\r\n",
+        "  QUALIFY row_number() OVER (PARTITION BY b.target_start ORDER BY b.issued_at) = 1\r\n",
+        "),\r\n",
+        "steps AS (\r\n",
+        "  SELECT t0, t1, 'Observed'                 AS series, value            FROM obs\r\n",
+        "  UNION ALL\r\n",
+        "  SELECT t0, t1, 'Forecast'                 AS series, pred_gbm         FROM fc\r\n",
+        "  UNION ALL\r\n",
+        "  SELECT t0, t1, 'No change (persistence)'  AS series, pred_persistence FROM fc\r\n",
+        "  UNION ALL\r\n",
+        "  SELECT t0, t1, 'Backfill (fetch offline)' AS series, pred_gbm         FROM bf\r\n",
+        ")\r\n",
+        "SELECT t0 AS time, series, round(value, 2) AS hp30 FROM steps\r\n",
+        "UNION ALL\r\n",
+        "SELECT t1 - INTERVAL 1 SECOND AS time, series, round(value, 2) AS hp30 FROM steps\r\n",
+        "ORDER BY time, series;"
+      ]
+    },
+    {
+      "displayName": "report_card_7d",
+      "name": "2bdfce56",
+      "queryLines": [
+        "WITH observed AS (\r\n",
+        "  SELECT interval_start\r\n",
+        "  FROM <catalog>.<schema>.gold_hp30\r\n",
+        "  WHERE interval_start >= current_timestamp() - INTERVAL 7 DAYS\r\n",
+        "    AND interval_end   <= current_timestamp()\r\n",
+        "),\r\n",
+        "scored AS (\r\n",
+        "  SELECT target_start, observed, pred_gbm, pred_persistence,\r\n",
+        "         abs(err_gbm) AS ae_gbm, abs(err_persistence) AS ae_persistence\r\n",
+        "  FROM <catalog>.<schema>.gold_forecast_verification\r\n",
+        "  WHERE usable AND verification = 'verified'\r\n",
+        "    AND target_start >= current_timestamp() - INTERVAL 7 DAYS\r\n",
+        "  QUALIFY row_number() OVER (PARTITION BY target_start ORDER BY issued_at) = 1\r\n",
+        "),\r\n",
+        "card AS (\r\n",
+        "  SELECT\r\n",
+        "    count(*)                                               AS n_scored,\r\n",
+        "    avg(ae_gbm)                                            AS mae_model,\r\n",
+        "    avg(ae_persistence)                                    AS mae_no_change,\r\n",
+        "    count_if(observed >= 5)                                AS storms,\r\n",
+        "    count_if(observed >= 5 AND pred_gbm >= 5)              AS storms_caught,\r\n",
+        "    count_if(observed <  5 AND pred_gbm >= 5)              AS false_alarms\r\n",
+        "  FROM scored\r\n",
+        ")\r\n",
+        "SELECT\r\n",
+        "  c.n_scored,\r\n",
+        "  round(c.mae_model, 2)                                    AS typical_error_model,\r\n",
+        "  round(c.mae_no_change, 2)                                AS typical_error_no_change,\r\n",
+        "  round(100 * (1 - try_divide(c.mae_model, c.mae_no_change)), 0) AS improvement_pct,\r\n",
+        "  c.storms,\r\n",
+        "  c.storms_caught,\r\n",
+        "  c.false_alarms,\r\n",
+        "  CASE WHEN c.storms = 0 THEN 'No storms this week'\r\n",
+        "       ELSE c.storms_caught || ' of ' || c.storms || ' storm half-hours' END AS storms_text,\r\n",
+        "  round(100 * try_divide(c.n_scored, (SELECT count(*) FROM observed)), 0) AS coverage_pct\r\n",
+        "FROM card c;"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "displayName": "Current",
+      "layout": [
+        {
+          "position": {
+            "height": 3,
+            "width": 3,
+            "x": 0,
+            "y": 1
+          },
+          "widget": {
+            "name": "hp30-now",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "be47752a",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`hp30`",
+                      "name": "hp30"
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc56faa16018f5bd7992a92f05e",
+                "query": {
+                  "datasetName": "be47752a",
+                  "disaggregated": false,
+                  "fields": [
+                    {
+                      "expression": "FIRST(`level`)",
+                      "name": "ref1"
+                    },
+                    {
+                      "expression": "FIRST(`interval_label`)",
+                      "name": "ref2"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "hp30"
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [
+                    {
+                      "fieldName": "ref1",
+                      "queryName": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc56faa16018f5bd7992a92f05e"
+                    },
+                    {
+                      "fieldName": "ref2",
+                      "queryName": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc56faa16018f5bd7992a92f05e"
+                    }
+                  ],
+                  "value": "{{ field:ref1 }} {{ field:ref2 }} "
+                },
+                "showDescription": true,
+                "showTitle": true,
+                "title": {
+                  "fields": [],
+                  "value": "Hp30 now"
+                }
+              },
+              "version": 2,
+              "widgetType": "counter"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 3,
+            "width": 3,
+            "x": 3,
+            "y": 1
+          },
+          "widget": {
+            "name": "next-half-hour",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "c292c827",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`forecast_hp30`",
+                      "name": "forecast_hp30"
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc5c84b1bf5b21242098576b733",
+                "query": {
+                  "datasetName": "c292c827",
+                  "disaggregated": false,
+                  "fields": [
+                    {
+                      "expression": "FIRST(`forecast_level`)",
+                      "name": "ref1"
+                    },
+                    {
+                      "expression": "FIRST(`target_label`)",
+                      "name": "ref2"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "forecast_hp30"
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [
+                    {
+                      "fieldName": "ref1",
+                      "queryName": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc5c84b1bf5b21242098576b733"
+                    },
+                    {
+                      "fieldName": "ref2",
+                      "queryName": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc5c84b1bf5b21242098576b733"
+                    }
+                  ],
+                  "value": "{{ field:ref1 }} {{ field:ref2 }} "
+                },
+                "showDescription": true,
+                "showTitle": true,
+                "title": {
+                  "fields": [],
+                  "value": "Next half-hour"
+                }
+              },
+              "version": 2,
+              "widgetType": "counter"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 3,
+            "width": 3,
+            "x": 9,
+            "y": 1
+          },
+          "widget": {
+            "name": "data-age-min",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "db790925",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`mag_age_min`",
+                      "name": "mag_age_min"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "mag_age_min"
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [],
+                  "value": "Minutes since the newest magnetic field reading. 5–20 is normal; the pipeline refreshes every 15 min."
+                },
+                "showDescription": true,
+                "showTitle": true,
+                "title": {
+                  "fields": [],
+                  "value": "Data age (min)"
+                }
+              },
+              "version": 2,
+              "widgetType": "counter"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 3,
+            "width": 3,
+            "x": 6,
+            "y": 1
+          },
+          "widget": {
+            "name": "solar-wind-travel-time-to-earth-min",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "db790925",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`travel_min`",
+                      "name": "travel_min"
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc5d9af1122942832c747617503",
+                "query": {
+                  "datasetName": "db790925",
+                  "disaggregated": false,
+                  "fields": [
+                    {
+                      "expression": "FIRST(`speed_kms`)",
+                      "name": "ref1"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "travel_min"
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [
+                    {
+                      "fieldName": "ref1",
+                      "queryName": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc5d9af1122942832c747617503"
+                    }
+                  ],
+                  "value": "At the current speed ({{ field:ref1 }} km/s) from the L1 spacecraft 1.5 million km upstream"
+                },
+                "showDescription": true,
+                "showTitle": true,
+                "title": {
+                  "fields": [],
+                  "value": "Solar wind travel time to Earth (min)"
+                }
+              },
+              "version": 2,
+              "widgetType": "counter"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 5,
+            "width": 4,
+            "x": 0,
+            "y": 5
+          },
+          "widget": {
+            "name": "7d07ec1f",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "e8bbbfe1",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`time`",
+                      "name": "time"
+                    },
+                    {
+                      "expression": "`speed_kms`",
+                      "name": "speed_kms"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "time",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "speed_kms",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [],
+                  "value": "Solar wind speed. Faster wind carries more energy and arrives sooner."
+                },
+                "showDescription": true
+              },
+              "version": 3,
+              "widgetType": "line"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 5,
+            "width": 4,
+            "x": 4,
+            "y": 5
+          },
+          "widget": {
+            "name": "4ea24fbd",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "e8bbbfe1",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`time`",
+                      "name": "time"
+                    },
+                    {
+                      "expression": "`bz_south`",
+                      "name": "bz_south"
+                    },
+                    {
+                      "expression": "`bz_north`",
+                      "name": "bz_north"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "time",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fields": [
+                    {
+                      "fieldName": "bz_south"
+                    },
+                    {
+                      "fieldName": "bz_north"
+                    }
+                  ],
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [],
+                  "value": "Bz: the north-south part of the magnetic field. When it points south (shaded), solar wind energy gets into Earth's magnetic field, and activity rises."
+                },
+                "showDescription": true
+              },
+              "mark": {
+                "colors": [
+                  {
+                    "position": 2,
+                    "themeColorType": "visualizationColors"
+                  },
+                  {
+                    "position": 9,
+                    "themeColorType": "visualizationColors"
+                  }
+                ]
+              },
+              "version": 3,
+              "widgetType": "area"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 5,
+            "width": 4,
+            "x": 8,
+            "y": 5
+          },
+          "widget": {
+            "name": "59e92a55",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "e8bbbfe1",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`time`",
+                      "name": "time"
+                    },
+                    {
+                      "expression": "`density_cm3`",
+                      "name": "density_cm3"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "time",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "density_cm3",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [],
+                  "value": "Particles per cubic centimeter. A jump in density often marks the front of a solar storm."
+                },
+                "showDescription": true
+              },
+              "version": 3,
+              "widgetType": "line"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 5,
+            "width": 12,
+            "x": 0,
+            "y": 11
+          },
+          "widget": {
+            "name": "f682dfd8",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "d8ef28e8",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`series`",
+                      "name": "series"
+                    },
+                    {
+                      "expression": "`time`",
+                      "name": "time"
+                    },
+                    {
+                      "expression": "`hp30`",
+                      "name": "hp30"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "color": {
+                  "fieldName": "series",
+                  "scale": {
+                    "mappings": [
+                      {
+                        "color": {
+                          "position": 10,
+                          "themeColorType": "visualizationColors"
+                        },
+                        "value": "Backfill (fetch offline)"
+                      },
+                      {
+                        "color": {
+                          "position": 9,
+                          "themeColorType": "visualizationColors"
+                        },
+                        "value": "No change (persistence)"
+                      },
+                      {
+                        "color": {
+                          "position": 1,
+                          "themeColorType": "visualizationColors"
+                        },
+                        "value": "Observed"
+                      }
+                    ],
+                    "type": "categorical"
+                  }
+                },
+                "x": {
+                  "fieldName": "time",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "hp30",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [],
+                  "value": "Steps: each value covers one half-hour. The forecast is the model's first prediction for that half-hour, made about 25 min before it starts. 'No change' assumes the next half-hour equals the last published one. 'Backfill' shows what would have been forecast while the data fetch was offline, worked out afterwards; it isn't counted in the scores on the history page."
+                },
+                "showDescription": true
+              },
+              "version": 3,
+              "widgetType": "line"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 3,
+            "width": 3,
+            "x": 0,
+            "y": 17
+          },
+          "widget": {
+            "name": "typical-error-hp30-units",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2bdfce56",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`typical_error_model`",
+                      "name": "typical_error_model"
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc642271765ba731570df5c8805",
+                "query": {
+                  "datasetName": "2bdfce56",
+                  "disaggregated": false,
+                  "fields": [
+                    {
+                      "expression": "FIRST(`typical_error_no_change`)",
+                      "name": "ref1"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "typical_error_model"
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [
+                    {
+                      "fieldName": "ref1",
+                      "queryName": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc642271765ba731570df5c8805"
+                    }
+                  ],
+                  "value": "Average size of the miss. 'No change' scored {{ field:ref1 }}."
+                },
+                "showDescription": true,
+                "showTitle": true,
+                "title": {
+                  "fields": [],
+                  "value": "Typical error (Hp30 units)"
+                }
+              },
+              "version": 2,
+              "widgetType": "counter"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 3,
+            "width": 3,
+            "x": 3,
+            "y": 17
+          },
+          "widget": {
+            "name": "percent-better-than-no-change",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2bdfce56",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`improvement_pct`",
+                      "name": "improvement_pct"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "improvement_pct"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "fields": [],
+                  "value": "% better than 'no change'"
+                }
+              },
+              "version": 2,
+              "widgetType": "counter"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 3,
+            "width": 3,
+            "x": 6,
+            "y": 17
+          },
+          "widget": {
+            "name": "storm-1-2-hours-caught",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2bdfce56",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`storms_caught`",
+                      "name": "storms_caught"
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc642271765ba731570df5c8805",
+                "query": {
+                  "datasetName": "2bdfce56",
+                  "disaggregated": false,
+                  "fields": [
+                    {
+                      "expression": "FIRST(`storms_text`)",
+                      "name": "ref1"
+                    },
+                    {
+                      "expression": "FIRST(`false_alarms`)",
+                      "name": "ref2"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "storms_caught"
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [
+                    {
+                      "fieldName": "ref1",
+                      "queryName": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc642271765ba731570df5c8805"
+                    },
+                    {
+                      "fieldName": "ref2",
+                      "queryName": "frame_description_q_dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc642271765ba731570df5c8805"
+                    }
+                  ],
+                  "value": "{{ field:ref1 }}; false alarms: {{ field:ref2 }}."
+                },
+                "showDescription": true,
+                "showTitle": true,
+                "title": {
+                  "fields": [],
+                  "value": "Storm 1/2 hours caught"
+                }
+              },
+              "version": 2,
+              "widgetType": "counter"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 3,
+            "width": 3,
+            "x": 9,
+            "y": 17
+          },
+          "widget": {
+            "name": "percent-half-hours-forecast",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2bdfce56",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`coverage_pct`",
+                      "name": "coverage_pct"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "coverage_pct"
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [],
+                  "value": "Since v3 (Nov 23), forecasts continue through data gaps. Earlier versions skipped them."
+                },
+                "showDescription": true,
+                "showTitle": true,
+                "title": {
+                  "fields": [],
+                  "value": "% of half-hours forecast"
+                }
+              },
+              "version": 2,
+              "widgetType": "counter"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 4,
+            "width": 12,
+            "x": 0,
+            "y": 20
+          },
+          "widget": {
+            "name": "efd9ba65",
+            "spec": {
+              "encodings": {
+                "text": {
+                  "fields": [],
+                  "lines": [
+                    "**What is Hp30?** A 0–9+ index of how disturbed Earth's magnetic field is, published by GFZ Potsdam every half-hour. 5 or more is a geomagnetic storm (G1 to G5).<br><br>**Where the forecast comes from.** Spacecraft at L1, about 1.5 million km toward the Sun, measure the solar wind roughly an hour before it reaches Earth. Every 15 minutes a model reads the last few hours of those measurements, plus the latest Hp30, and predicts Hp30 for the next half-hour.<br><br>**How we check it.** Each forecast is compared with the value GFZ later publishes. \"No change\" is the simplest possible forecast, which assumes the next half-hour equals the last one. A useful model has to beat it.<br><br>**Caveats.** GFZ revises recent values for about a month, so scores can shift slightly. Storms are rare, so the storm count is small and noisy."
+                  ]
+                }
+              },
+              "version": 1,
+              "widgetType": "text"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 1,
+            "width": 12,
+            "x": 0,
+            "y": 0
+          },
+          "widget": {
+            "name": "7ff65fe2",
+            "spec": {
+              "encodings": {
+                "text": {
+                  "fields": [],
+                  "lines": [
+                    "### Current Forecast/Conditions"
+                  ]
+                }
+              },
+              "version": 1,
+              "widgetType": "text"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 1,
+            "width": 12,
+            "x": 0,
+            "y": 4
+          },
+          "widget": {
+            "name": "ec8345b7",
+            "spec": {
+              "encodings": {
+                "text": {
+                  "fields": [],
+                  "lines": [
+                    "### **L1 solar wind, last 24 h**"
+                  ]
+                }
+              },
+              "version": 1,
+              "widgetType": "text"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 1,
+            "width": 12,
+            "x": 0,
+            "y": 10
+          },
+          "widget": {
+            "name": "4b230f60",
+            "spec": {
+              "encodings": {
+                "text": {
+                  "fields": [],
+                  "lines": [
+                    "### **Forecast vs actual, last 3 days**"
+                  ]
+                }
+              },
+              "version": 1,
+              "widgetType": "text"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 1,
+            "width": 12,
+            "x": 0,
+            "y": 16
+          },
+          "widget": {
+            "name": "37e8a838",
+            "spec": {
+              "encodings": {
+                "text": {
+                  "fields": [],
+                  "lines": [
+                    "### **7-day report card**"
+                  ]
+                }
+              },
+              "version": 1,
+              "widgetType": "text"
+            }
+          }
+        }
+      ],
+      "layoutVersion": "GRID_V1",
+      "name": "e10c1452",
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "displayName": "History",
+      "layout": [
+        {
+          "position": {
+            "height": 5,
+            "width": 12,
+            "x": 0,
+            "y": 1
+          },
+          "widget": {
+            "name": "4d3e0ccd",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "e47c5650",
+                  "disaggregated": true,
+                  "fields": [
+                    {
+                      "expression": "`series`",
+                      "name": "series"
+                    },
+                    {
+                      "expression": "`time`",
+                      "name": "time"
+                    },
+                    {
+                      "expression": "`hp30`",
+                      "name": "hp30"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "data": {
+                "queryName": "main_query"
+              },
+              "encodings": {
+                "color": {
+                  "fieldName": "series",
+                  "scale": {
+                    "mappings": [
+                      {
+                        "color": {
+                          "position": 10,
+                          "themeColorType": "visualizationColors"
+                        },
+                        "value": "Backfill (fetch offline)"
+                      },
+                      {
+                        "color": {
+                          "position": 9,
+                          "themeColorType": "visualizationColors"
+                        },
+                        "value": "No change (persistence)"
+                      },
+                      {
+                        "color": {
+                          "position": 1,
+                          "themeColorType": "visualizationColors"
+                        },
+                        "value": "Observed"
+                      }
+                    ],
+                    "type": "categorical"
+                  }
+                },
+                "x": {
+                  "fieldName": "time",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "hp30",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "description": {
+                  "fields": [],
+                  "value": "Steps: each value covers one half-hour. The forecast is the model's first prediction for that half-hour, made about 25 min before it starts. 'No change' assumes the next half-hour equals the last published one. 'Backfill' shows what would have been forecast while the data fetch was offline, worked out afterwards; it isn't counted in the scores below."
+                },
+                "showDescription": true
+              },
+              "version": 3,
+              "widgetType": "line"
+            }
+          }
+        },
+        {
+          "position": {
+            "height": 1,
+            "width": 4,
+            "x": 0,
+            "y": 0
+          },
+          "widget": {
+            "name": "7fc703f8",
+            "queries": [
+              {
+                "name": "dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc630a510b5af3d102746c3031c_time",
+                "query": {
+                  "datasetName": "e47c5650",
+                  "disaggregated": false,
+                  "fields": [
+                    {
+                      "expression": "`time`",
+                      "name": "time"
+                    },
+                    {
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)",
+                      "name": "time_associativity"
+                    }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "time",
+                    "queryName": "dashboards/01f1ecc54d731f27a20a82d2ef168736/datasets/01f1ecc630a510b5af3d102746c3031c_time"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true
+              },
+              "selection": {
+                "defaultSelection": {
+                  "range": {
+                    "dataType": "DATETIME",
+                    "max": {
+                      "value": "now/d"
+                    },
+                    "min": {
+                      "value": "now-7d/d"
+                    }
+                  }
+                }
+              },
+              "version": 2,
+              "widgetType": "filter-date-range-picker"
+            }
+          }
+        }
+      ],
+      "layoutVersion": "GRID_V1",
+      "name": "d9f7e0d2",
+      "pageType": "PAGE_TYPE_CANVAS"
+    }
+  ],
+  "uiSettings": {
+    "applyModeEnabled": false,
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    }
+  }
+}

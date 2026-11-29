@@ -1,0 +1,20 @@
+# The bronze / silver / gold pipeline (Lakeflow Declarative Pipelines, SQL, serverless, triggered).
+# It reads the landing files in the volume; its tables are created in the existing schema.
+resources:
+  pipelines:
+    geomag_pipeline:
+      name: geomag-pipeline
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      serverless: true
+      continuous: false        # triggered by the job; continuous would burn the daily quota
+      channel: CURRENT
+      configuration:
+        landing_root: /Volumes/${var.catalog}/${var.schema}/${var.volume}
+      libraries:
+        - file:
+            path: ../transformations/bronze.sql
+        - file:
+            path: ../transformations/silver.sql
+        - file:
+            path: ../transformations/gold.sql

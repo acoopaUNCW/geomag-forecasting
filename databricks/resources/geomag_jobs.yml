@@ -1,0 +1,94 @@
+# geomag-live: every 15 minutes, fetch the feeds, forecast Hp30, update the tables.
+# geomag-verify: on demand, score the logged forecasts against GFZ Hp30.
+# All tasks run on serverless compute (no cluster is defined).
+resources:
+  jobs:
+    geomag_live:
+      name: geomag-live
+      description: >-
+        Every 15 minutes: fetch the real-time solar wind and GFZ Hp30 feeds into the landing
+        volume, forecast the Hp30 of the next half-hour, then update the pipeline's tables.
+      schedule:
+        # :05/:20/:35/:50 UTC. The 5-minute offset lets GFZ publish the Hp30 interval that just
+        # closed, so kp_now is the interval the model expects.
+        quartz_cron_expression: "0 5/15 * * * ?"
+        timezone_id: UTC
+        pause_status: ${var.pause_status}
+      max_concurrent_runs: 1
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+      tasks:
+        - task_key: fetch
+          notebook_task:
+            notebook_path: ../ingest/01_fetch_swpc.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              volume: ${var.volume}
+          max_retries: 2
+          timeout_seconds: 600
+
+        - task_key: forecast
+          depends_on:
+            - task_key: fetch
+          run_if: ALL_DONE   # a failed feed still yields a logged forecast with its data age
+          notebook_task:
+            notebook_path: ../models/02_forecast_kp.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              volume: ${var.volume}
+              model_file: kp_model_v3.json
+          timeout_seconds: 600
+
+        - task_key: pipeline
+          depends_on:
+            - task_key: forecast
+          run_if: ALL_DONE   # update the tables even if the forecast failed
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.geomag_pipeline.id}
+
+        # Dashboard refresh: add once the dashboard is part of the bundle (README, "Dashboard").
+        - task_key: dashboard
+          depends_on:
+            - task_key: pipeline
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.geomag_dashboard.id}
+            warehouse_id: ${var.warehouse_id}
+
+    geomag_backfill:
+      name: geomag-backfill
+      description: >-
+        On demand, after a fetch outage: dashboard-only hindcasts for the scheduled forecasts the
+        job missed, then a pipeline update so the dashboard shows them. Never part of the
+        analysis. Safe to re-run.
+      tasks:
+        - task_key: backfill
+          notebook_task:
+            notebook_path: ../models/04_backfill_kp.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              volume: ${var.volume}
+              model_file: kp_model_v3.json
+          timeout_seconds: 1800
+        - task_key: pipeline
+          depends_on:
+            - task_key: backfill
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.geomag_pipeline.id}
+
+    geomag_verify:
+      name: geomag-verify
+      description: >-
+        On demand: score every logged forecast against GFZ Hp30 (re-fetched on each run, so a run
+        a month later scores against GFZ's settled values).
+      tasks:
+        - task_key: verify
+          notebook_task:
+            notebook_path: ../models/03_verify_kp.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              volume: ${var.volume}

@@ -1,0 +1,56 @@
+# Databricks Asset Bundle: the live Hp30 forecast system.
+#
+#   databricks bundle validate        # check this configuration against your workspace
+#   databricks bundle deploy          # upload the files, create/update the job and pipeline
+#   databricks bundle run geomag_live # one run of the job by hand
+#
+# Use a CLI profile with -p <profile> (or set `host` below). See README.md, "Deploying with the
+# bundle", for the one-time cutover from the earlier, hand-built deployment.
+#
+# The catalog has no default (this repository is public): set it for every command, e.g.
+#   export BUNDLE_VAR_catalog=<your catalog>        # once per shell
+#   databricks bundle deploy --var="catalog=<your catalog>"
+# Without it, the CLI stops and asks for a value.
+#
+# The catalog, schema and volume already exist and are NOT managed by this bundle, on purpose:
+# `databricks bundle destroy` removes the job and the pipeline (and the pipeline's tables, which
+# can be rebuilt from the landing files), but never the landing files themselves, which can't be
+# fetched again.
+
+bundle:
+  name: geomag-live
+
+include:
+  - resources/*.yml
+
+sync:
+  exclude:
+    - tests/**
+    - "**/__pycache__/**"
+
+variables:
+  warehouse_id:
+    description: >-
+      Existing data warehouse id. No default: set BUNDLE_VAR_warehouse_id or pass
+      --var="warehouse_id=<warehouse_id>".
+  catalog:
+    description: >-
+      Existing Unity Catalog catalog. No default: set BUNDLE_VAR_catalog or pass
+      --var="catalog=<name>".
+  schema:
+    description: Existing schema for the pipeline's tables (and the landing volume)
+    default: geomag
+  volume:
+    description: Existing volume holding the landing files, in that schema
+    default: landing
+  pause_status:
+    description: >-
+      Schedule of the geomag-live job: PAUSED until the first run by hand looks right, then
+      UNPAUSED (deploy again with --var="pause_status=UNPAUSED").
+    default: PAUSED
+
+targets:
+  prod:
+    default: true
+    # workspace:
+    #   host: https://<your-workspace>.cloud.databricks.com

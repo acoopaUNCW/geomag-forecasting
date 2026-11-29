@@ -1,0 +1,39 @@
+{
+  "gradient_boosting": {
+    "chosen_in": "07",
+    "params": {
+      "colsample_bytree": 0.7,
+      "learning_rate": 0.02,
+      "min_child_samples": 500,
+      "n_estimators": 591,
+      "num_leaves": 31,
+      "reg_lambda": 10.0
+    }
+  },
+  "gradient_boosting_gap": {
+    "chosen_in": "07 (original random search)",
+    "params": {
+      "colsample_bytree": 1.0,
+      "learning_rate": 0.05,
+      "min_child_samples": 500,
+      "n_estimators": 455,
+      "num_leaves": 15,
+      "reg_lambda": 1.0
+    }
+  },
+  "knn": {
+    "chosen_in": "04",
+    "params": {
+      "n_neighbors": 100,
+      "weights": "distance"
+    }
+  },
+  "random_forest": {
+    "chosen_in": "06",
+    "params": {
+      "max_features": 0.5,
+      "min_samples_leaf": 50,
+      "n_estimators": 200
+    }
+  }
+}
